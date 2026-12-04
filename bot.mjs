@@ -543,6 +543,33 @@ async function enqueueOrRun(chatId, prompt, workDir = '/root', displayPrompt = n
   });
 }
 
+function formatTaskError(stderrOutput, code, signal) {
+  const raw = (stderrOutput || '').trim();
+  if (!raw) {
+    return `执行遇到异常（退出码: ${code ?? signal}），未捕获到具体错误输出。`;
+  }
+
+  let shortError = '';
+  const cleanedLines = [];
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('AGY_ERROR:')) {
+      try {
+        const parsed = JSON.parse(trimmed.slice('AGY_ERROR:'.length).trim());
+        if (parsed.short_error) shortError = parsed.short_error;
+      } catch (_) {}
+      continue;
+    }
+    cleanedLines.push(line);
+  }
+
+  let body = cleanedLines.join('\n').trim();
+  if (!body && shortError) body = shortError;
+  else if (shortError && !body.includes(shortError)) body = `${shortError}\n\n${body}`;
+
+  return `⚠️ **底层报错详情（退出码: ${code ?? signal}）**：\n\n${body}`;
+}
+
 async function executeTask(taskItem) {
   const { chatId, prompt, displayPrompt = prompt, workDir = '/root' } = taskItem;
   let messageId = taskItem.messageId;
@@ -562,6 +589,7 @@ async function executeTask(taskItem) {
       : '🚀 正在开辟全新主题，启动 Antigravity 核心引擎...'
   ];
   let finalResponse = '';
+  let stderrOutput = '';
 
   const initialCard = buildCard(
     isResuming ? `🟡 [接续] ${topicTitle}` : '🟡 [新主题] 正在准备...',
@@ -688,7 +716,11 @@ async function executeTask(taskItem) {
   });
 
   child.stderr.on('data', (data) => {
-    console.error('stderr:', data.toString());
+    const chunk = data.toString();
+    console.error('stderr:', chunk);
+    if (stderrOutput.length < 8000) {
+      stderrOutput += chunk;
+    }
   });
 
   child.on('close', async (code, signal) => {
@@ -730,19 +762,29 @@ async function executeTask(taskItem) {
       saveSessions(sessionsData);
     }
 
+    let resultContent = finalResponse;
+    if (code !== 0) {
+      const errorDetail = formatTaskError(stderrOutput, code, signal);
+      resultContent = resultContent
+        ? `${resultContent}\n\n---\n${errorDetail}`
+        : errorDetail;
+    } else if (!resultContent) {
+      resultContent = '任务已执行，无额外文本回复。';
+    }
+
     const finalCard = buildCard(
       code === 0 ? `🟢 [${topicTitle}] 成功完成` : '❌ 任务执行异常',
       code === 0 ? 'green' : 'red',
       displayPrompt,
       statusList,
-      finalResponse || (code === 0 ? '任务已执行，无额外文本回复。' : '执行遇到异常，请检查配置。'),
+      resultContent,
       topicTitle
     );
 
     await patchCard(messageId, finalCard);
 
     // 超过 25,000 字符的超长内容，自动以续发卡片在同一会话中推送，确保 100% 永不丢字！
-    const formattedFull = formatForFeishu(finalResponse);
+    const formattedFull = formatForFeishu(resultContent);
     if (code === 0 && formattedFull.length > CARD_TEXT_LIMIT) {
       let remaining = formattedFull.slice(CARD_TEXT_LIMIT);
       let partIdx = 2;
