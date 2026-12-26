@@ -93,7 +93,7 @@ function buildSessionListCard(sessionsData, editingSessionId = null) {
   const elements = [
     {
       tag: 'markdown',
-      content: `当前共有 **${sessions.length}** 个历史主题。\n点击 **[切换]** 可无缝切回，点击 **[✏️]** 可原地改名，点击 **[🗑️]** 会弹出二次确认彻底删除。\n也可直接发送 \`/rename <序号> <新名称>\` 快捷改名。`
+      content: `当前共有 **${sessions.length}** 个历史主题 ｜ 发送 \`/help\` 查看完整指令帮助`
     },
     { tag: 'hr' }
   ];
@@ -1293,23 +1293,51 @@ const eventDispatcher = new lark.EventDispatcher({}).register({
 
         // 7. 帮助 /help
         if (['/help', '帮助', '菜单'].includes(rawText.toLowerCase())) {
+          const helpCard = {
+            config: { wide_screen_mode: true },
+            header: {
+              template: 'blue',
+              title: { tag: 'plain_text', content: '📖 指令与使用指南' }
+            },
+            elements: [
+              {
+                tag: 'markdown',
+                content:
+                  `**🗂️ 会话管理**\n` +
+                  `• \`/list\` — 查看历史主题（切换 / 改名 / 删除）\n` +
+                  `• \`/new\` — 开启全新主题，重置上下文\n` +
+                  `• \`/current\` — 查看当前主题与运行状态\n` +
+                  `• \`/switch <序号>\` — 切换到指定主题（如 \`/switch 2\`）\n` +
+                  `• \`/rename [序号] <新名>\` — 重命名主题（省略序号改当前）\n` +
+                  `• \`/del <序号>\` — 彻底删除主题及底层数据`
+              },
+              { tag: 'hr' },
+              {
+                tag: 'markdown',
+                content:
+                  `**⚡ 任务与思考档位**\n` +
+                  `• \`/stop\` — 终止当前任务并清空排队队列\n` +
+                  `• \`#l\` / \`#m\` / \`#h\` / \`#xh <指令>\` — 单轮切换思考档位（默认 \`${DEFAULT_EFFORT}\`）\n` +
+                  `• 直接发送文字或图片 — 执行任务（正忙自动排队，支持识图）`
+              },
+              {
+                tag: 'note',
+                elements: [
+                  {
+                    tag: 'plain_text',
+                    content: '模型随 Google 官方自动升级；快捷按钮：切换 / ✏️ 改名 / 🗑️ 删除'
+                  }
+                ]
+              }
+            ]
+          };
+
           await client.im.v1.message.create({
             params: { receive_id_type: 'chat_id' },
             data: {
               receive_id: chatId,
-              msg_type: 'text',
-              content: JSON.stringify({ 
-                text: `🤖 飞书 Agent 指令指南：\n\n` +
-                      `• /list   : 查看全部历史主题，点击切换、改名或彻底删除\n` +
-                      `• /switch <序号> : 切换到指定主题 (如 /switch 2)\n` +
-                      `• /rename [序号] <新名称> : 重命名主题 (省略序号改当前主题)\n` +
-                      `• /del <序号>    : 彻底删除指定主题 (连同底层数据)\n` +
-                      `• /new    : 开启全新主题，清空上下文\n` +
-                      `• /stop   : 紧急终止当前任务并清空排队\n` +
-                      `• /current: 查看当前所在主题与运行状态\n` +
-                      `• #l / #h / #xh <指令> : 单轮切换思考档位 (默认 ${DEFAULT_EFFORT}，模型随官方自动升级)\n` +
-                      `• 直接发文字/图片 : 默认执行指令（支持多模态识图，若正忙会自动排队）`
-              })
+              msg_type: 'interactive',
+              content: JSON.stringify(helpCard)
             }
           });
           return;
