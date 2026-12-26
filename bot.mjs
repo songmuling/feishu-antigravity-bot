@@ -87,13 +87,13 @@ function timeAgo(date) {
   return `${Math.floor(hours / 24)}天前`;
 }
 
-// 2. 构建会话列表卡片 (包含切换与二次确认删除按钮)
-function buildSessionListCard(sessionsData) {
+// 2. 构建会话列表卡片 (包含切换、改名与二次确认删除按钮)
+function buildSessionListCard(sessionsData, editingSessionId = null) {
   const { activeSessionId, sessions } = sessionsData;
   const elements = [
     {
       tag: 'markdown',
-      content: `当前共有 **${sessions.length}** 个历史主题。\n点击 **[切换]** 可无缝切回，点击 **[🗑️]** 会弹出二次确认彻底删除。`
+      content: `当前共有 **${sessions.length}** 个历史主题。\n点击 **[切换]** 可无缝切回，点击 **[✏️]** 可原地改名，点击 **[🗑️]** 会弹出二次确认彻底删除。\n*也可直接发送 \`/rename <序号> <新名称>\` 快捷改名。*`
     },
     { tag: 'hr' }
   ];
@@ -106,8 +106,64 @@ function buildSessionListCard(sessionsData) {
   } else {
     sessions.forEach((s, idx) => {
       const isCurrent = s.id === activeSessionId;
+      const isEditing = s.id === editingSessionId;
       const num = idx + 1;
       const title = s.title.length > 25 ? s.title.slice(0, 25) + '...' : s.title;
+
+      if (isEditing) {
+        elements.push({
+          tag: 'markdown',
+          content: `**✏️ 正在重命名 ${isCurrent ? '[当前活跃] ' : ''}${num}. ${title}**`
+        });
+        elements.push({
+          tag: 'form',
+          name: 'rename_form',
+          elements: [
+            {
+              tag: 'input',
+              name: 'new_title',
+              placeholder: { tag: 'plain_text', content: '输入新的主题名称...' },
+              default_value: s.title,
+              max_length: 60,
+              width: 'fill'
+            },
+            {
+              tag: 'column_set',
+              flex_mode: 'none',
+              columns: [
+                {
+                  tag: 'column',
+                  width: 'auto',
+                  elements: [
+                    {
+                      tag: 'button',
+                      name: 'submit_rename',
+                      text: { tag: 'plain_text', content: '保存' },
+                      type: 'primary',
+                      action_type: 'form_submit',
+                      value: { action: 'confirm_rename_session', sessionId: s.id }
+                    }
+                  ]
+                },
+                {
+                  tag: 'column',
+                  width: 'auto',
+                  elements: [
+                    {
+                      tag: 'button',
+                      name: 'cancel_rename',
+                      text: { tag: 'plain_text', content: '取消' },
+                      type: 'default',
+                      value: { action: 'cancel_rename_session' }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        });
+        return;
+      }
 
       if (isCurrent) {
         elements.push({
@@ -123,6 +179,18 @@ function buildSessionListCard(sessionsData) {
                 {
                   tag: 'markdown',
                   content: `**📌 [当前活跃] ${num}. ${title}**\n*活跃于 ${timeAgo(s.updatedAt)} · 已交互 ${s.turnCount || 1} 轮*`
+                }
+              ]
+            },
+            {
+              tag: 'column',
+              width: 'auto',
+              elements: [
+                {
+                  tag: 'button',
+                  text: { tag: 'plain_text', content: '✏️' },
+                  type: 'default',
+                  value: { action: 'start_rename_session', sessionId: s.id }
                 }
               ]
             },
@@ -170,6 +238,18 @@ function buildSessionListCard(sessionsData) {
                   text: { tag: 'plain_text', content: '切换' },
                   type: 'primary',
                   value: { action: 'switch_session', sessionId: s.id }
+                }
+              ]
+            },
+            {
+              tag: 'column',
+              width: 'auto',
+              elements: [
+                {
+                  tag: 'button',
+                  text: { tag: 'plain_text', content: '✏️' },
+                  type: 'default',
+                  value: { action: 'start_rename_session', sessionId: s.id }
                 }
               ]
             },
@@ -1078,6 +1158,81 @@ const eventDispatcher = new lark.EventDispatcher({}).register({
           }
         }
 
+        // 5.5 重命名主题 /rename [序号] <新名称>
+        const renameWithIdxMatch = rawText.match(/^\/(?:rename|rn)\s+(\d+)\s+(.+)$/is) || rawText.match(/^(?:改名|重命名)\s+(\d+)\s+(.+)$/s);
+        const renameCurrentMatch = !renameWithIdxMatch && (rawText.match(/^\/(?:rename|rn)\s+(.+)$/is) || rawText.match(/^(?:改名|重命名)\s+(.+)$/s));
+        if (renameWithIdxMatch || renameCurrentMatch) {
+          const sessionsData = loadSessions();
+          let target = null;
+          let newTitle = '';
+
+          if (renameWithIdxMatch) {
+            const targetIdx = parseInt(renameWithIdxMatch[1], 10) - 1;
+            newTitle = renameWithIdxMatch[2].trim();
+            if (targetIdx < 0 || targetIdx >= sessionsData.sessions.length) {
+              await client.im.v1.message.create({
+                params: { receive_id_type: 'chat_id' },
+                data: {
+                  receive_id: chatId,
+                  msg_type: 'text',
+                  content: JSON.stringify({ text: `❌ 序号无效，请输入 1 ~ ${sessionsData.sessions.length} 之间的有效序号（发送 /list 查看列表）` })
+                }
+              });
+              return;
+            }
+            target = sessionsData.sessions[targetIdx];
+          } else {
+            newTitle = renameCurrentMatch[1].trim();
+            target = sessionsData.sessions.find(s => s.id === sessionsData.activeSessionId);
+            if (!target) {
+              await client.im.v1.message.create({
+                params: { receive_id_type: 'chat_id' },
+                data: {
+                  receive_id: chatId,
+                  msg_type: 'text',
+                  content: JSON.stringify({ text: '❌ 当前未绑定活跃主题，请指定序号（如 /rename 1 新名称）或先发送 /list 查看列表。' })
+                }
+              });
+              return;
+            }
+          }
+
+          if (!newTitle) {
+            await client.im.v1.message.create({
+              params: { receive_id_type: 'chat_id' },
+              data: {
+                receive_id: chatId,
+                msg_type: 'text',
+                content: JSON.stringify({ text: '❌ 新名称不能为空，用法：/rename <序号> <新名称>' })
+              }
+            });
+            return;
+          }
+
+          const oldTitle = target.title;
+          target.title = newTitle.slice(0, 60);
+          saveSessions(sessionsData);
+
+          await client.im.v1.message.create({
+            params: { receive_id_type: 'chat_id' },
+            data: {
+              receive_id: chatId,
+              msg_type: 'interactive',
+              content: JSON.stringify({
+                config: { wide_screen_mode: true },
+                header: { template: 'blue', title: { tag: 'plain_text', content: '✏️ 主题重命名成功' } },
+                elements: [
+                  {
+                    tag: 'markdown',
+                    content: `• 原名称：「${oldTitle}」\n• 新名称：**「${target.title}」**\n\n*底层会话与历史上下文未受影响。发送 \`/list\` 可查看更新后的列表。*`
+                  }
+                ]
+              })
+            }
+          });
+          return;
+        }
+
         // 6. 当前主题 /current
         if (['/current', '/status', '当前', '当前主题'].includes(rawText.toLowerCase())) {
           const sessionsData = loadSessions();
@@ -1104,8 +1259,9 @@ const eventDispatcher = new lark.EventDispatcher({}).register({
               msg_type: 'text',
               content: JSON.stringify({ 
                 text: `🤖 飞书 Agent 指令指南：\n\n` +
-                      `• /list   : 查看全部历史主题，点击切换或彻底删除\n` +
+                      `• /list   : 查看全部历史主题，点击切换、改名或彻底删除\n` +
                       `• /switch <序号> : 切换到指定主题 (如 /switch 2)\n` +
+                      `• /rename [序号] <新名称> : 重命名主题 (省略序号改当前主题)\n` +
                       `• /del <序号>    : 彻底删除指定主题 (连同底层数据)\n` +
                       `• /new    : 开启全新主题，清空上下文\n` +
                       `• /stop   : 紧急终止当前任务并清空排队\n` +
@@ -1249,6 +1405,8 @@ const eventDispatcher = new lark.EventDispatcher({}).register({
         };
       }
 
+      let editingSessionId = null;
+
       // 3. 切换主题
       if (value?.action === 'switch_session') {
         const target = sessionsData.sessions.find(s => s.id === value.sessionId);
@@ -1258,7 +1416,39 @@ const eventDispatcher = new lark.EventDispatcher({}).register({
           saveSessions(sessionsData);
           toastMsg = `已切换到：「${target.title.slice(0, 10)}」`;
         }
-      } 
+      }
+      // 3.1 开始原地改名（展开输入框）
+      else if (value?.action === 'start_rename_session') {
+        const target = sessionsData.sessions.find(s => s.id === value.sessionId);
+        if (target) {
+          editingSessionId = target.id;
+          toastMsg = '请输入新名称后点击保存';
+        }
+      }
+      // 3.2 取消原地改名
+      else if (value?.action === 'cancel_rename_session') {
+        editingSessionId = null;
+        toastMsg = '已取消改名';
+      }
+      // 3.3 提交原地改名
+      else if (value?.action === 'confirm_rename_session') {
+        const target = sessionsData.sessions.find(s => s.id === value.sessionId);
+        const submittedTitle = (action?.form_value?.new_title || '').trim();
+        if (!target) {
+          toastMsg = '主题不存在或已被删除';
+        } else if (!submittedTitle) {
+          editingSessionId = target.id;
+          const retryCard = buildSessionListCard(sessionsData, editingSessionId);
+          return {
+            toast: { type: 'warning', content: '名称不能为空' },
+            card: { type: 'raw', data: retryCard }
+          };
+        } else {
+          target.title = submittedTitle.slice(0, 60);
+          saveSessions(sessionsData);
+          toastMsg = `已重命名为：「${target.title.slice(0, 12)}」`;
+        }
+      }
       // 4. 彻底删除主题 (连同底层物理文件)
       else if (value?.action === 'delete_session') {
         const targetIdx = sessionsData.sessions.findIndex(s => s.id === value.sessionId);
@@ -1281,7 +1471,7 @@ const eventDispatcher = new lark.EventDispatcher({}).register({
       }
 
       // 显式主动 Patch 更新卡片
-      const updatedCard = buildSessionListCard(sessionsData);
+      const updatedCard = buildSessionListCard(sessionsData, editingSessionId);
       if (msgId) {
         await patchCard(msgId, updatedCard);
       }
