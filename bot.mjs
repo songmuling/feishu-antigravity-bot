@@ -93,7 +93,7 @@ function buildSessionListCard(sessionsData, editingSessionId = null) {
   const elements = [
     {
       tag: 'markdown',
-      content: `当前共有 **${sessions.length}** 个历史主题。\n点击 **[切换]** 可无缝切回，点击 **[✏️]** 可原地改名，点击 **[🗑️]** 会弹出二次确认彻底删除。\n*也可直接发送 \`/rename <序号> <新名称>\` 快捷改名。*`
+      content: `当前共有 **${sessions.length}** 个历史主题。\n点击 **[切换]** 可无缝切回，点击 **[✏️]** 可原地改名，点击 **[🗑️]** 会弹出二次确认彻底删除。\n也可直接发送 \`/rename <序号> <新名称>\` 快捷改名。`
     },
     { tag: 'hr' }
   ];
@@ -288,6 +288,16 @@ function buildSessionListCard(sessionsData, editingSessionId = null) {
     ]
   });
 
+  elements.push({
+    tag: 'note',
+    elements: [
+      {
+        tag: 'plain_text',
+        content: `思考档位：默认 ${DEFAULT_EFFORT}（前缀 #l / #h / #xh 单轮切换，模型随官方自动升级）`
+      }
+    ]
+  });
+
   return {
     config: { wide_screen_mode: true },
     header: {
@@ -380,6 +390,26 @@ function formatForFeishu(text) {
 
 // 4. 构建任务进度/结果卡片
 const CARD_TEXT_LIMIT = 25000; // 飞书单卡片安全容量上限（实测支持至 25000~30000 字符）
+const DEFAULT_EFFORT = (process.env.AGY_EFFORT || 'medium').trim().toLowerCase();
+
+function parseEffortPrefix(text) {
+  if (!text) return { effort: DEFAULT_EFFORT, cleanText: '', explicit: false };
+  const m = text.match(/^#(l|low|m|med|medium|h|high|xh|xhigh)(?:\s+([\s\S]*))?$/i);
+  if (!m) return { effort: DEFAULT_EFFORT, cleanText: text, explicit: false };
+  const map = {
+    l: 'low', low: 'low',
+    m: 'medium', med: 'medium', medium: 'medium',
+    h: 'high', high: 'high',
+    xh: 'xhigh', xhigh: 'xhigh'
+  };
+  const rest = (m[2] || '').trim();
+  if (!rest) return { effort: DEFAULT_EFFORT, cleanText: text, explicit: false };
+  return {
+    effort: map[m[1].toLowerCase()] || DEFAULT_EFFORT,
+    cleanText: rest,
+    explicit: true
+  };
+}
 
 function formatPromptCodeBlock(text, maxLength = 300) {
   if (!text) return '```text\n(空)\n```';
@@ -391,12 +421,15 @@ function formatPromptCodeBlock(text, maxLength = 300) {
   return `\`\`\`text\n${cleanText}\n\`\`\``;
 }
 
-function buildCard(title, template, prompt, statusList, resultText = '', topicTitle = '') {
+function buildCard(title, template, prompt, statusList, resultText = '', topicTitle = '', effort = '') {
   const promptCodeBlock = formatPromptCodeBlock(prompt, 300);
+  const metaParts = [];
+  if (topicTitle) metaParts.push(`🏷️ **当前主题**：\`${topicTitle}\``);
+  if (effort) metaParts.push(`🧠 **档位**：\`${effort}\``);
   const elements = [
     {
       tag: 'markdown',
-      content: `${topicTitle ? `🏷️ **当前主题**：\`${topicTitle}\`\n\n` : ''}**📋 本轮指令**：\n${promptCodeBlock}`
+      content: `${metaParts.length > 0 ? `${metaParts.join(' ｜ ')}\n\n` : ''}**📋 本轮指令**：\n${promptCodeBlock}`
     },
     { tag: 'hr' }
   ];
@@ -654,14 +687,18 @@ async function executeTask(taskItem) {
   const { chatId, prompt, displayPrompt = prompt, workDir = '/root' } = taskItem;
   let messageId = taskItem.messageId;
 
-  console.log(`[Task Started] prompt: "${displayPrompt.slice(0, 30)}" in ${workDir}`);
+  const { effort, cleanText: agyPrompt } = parseEffortPrefix(prompt);
+  const { cleanText: cleanDisplayPrompt } = parseEffortPrefix(displayPrompt);
+  const effectiveDisplayPrompt = cleanDisplayPrompt || displayPrompt;
+
+  console.log(`[Task Started] effort: ${effort}, prompt: "${effectiveDisplayPrompt.slice(0, 30)}" in ${workDir}`);
 
   const sessionsData = loadSessions();
   const isResuming = !!sessionsData.activeSessionId;
   const activeId = sessionsData.activeSessionId;
   
   let currentSession = sessionsData.sessions.find(s => s.id === activeId);
-  let topicTitle = currentSession ? currentSession.title : displayPrompt.slice(0, 25);
+  let topicTitle = currentSession ? currentSession.title : effectiveDisplayPrompt.slice(0, 25);
 
   const statusList = [
     isResuming 
@@ -674,10 +711,11 @@ async function executeTask(taskItem) {
   const initialCard = buildCard(
     isResuming ? `🟡 [接续] ${topicTitle}` : '🟡 [新主题] 正在准备...',
     'yellow',
-    displayPrompt,
+    effectiveDisplayPrompt,
     statusList,
     '',
-    topicTitle
+    topicTitle,
+    effort
   );
 
   if (messageId) {
@@ -711,7 +749,7 @@ async function executeTask(taskItem) {
   if (isResuming) {
     agyArgs.push('--conversation', activeId);
   }
-  agyArgs.push('-p', prompt, '--output-format', 'stream-json', '--dangerously-skip-permissions');
+  agyArgs.push('-p', agyPrompt, '--effort', effort, '--output-format', 'stream-json', '--dangerously-skip-permissions');
 
   const child = spawn(AGY_BIN, agyArgs, {
     cwd: workDir,
@@ -722,11 +760,12 @@ async function executeTask(taskItem) {
   const thisTask = {
     id: taskItem.id,
     child,
-    prompt,
-    displayPrompt,
+    prompt: agyPrompt,
+    displayPrompt: effectiveDisplayPrompt,
     chatId,
     messageId,
     topicTitle,
+    effort,
     statusList,
     isInterrupted: false,
     startedAt: Date.now()
@@ -742,10 +781,11 @@ async function executeTask(taskItem) {
       const card = buildCard(
         `🟡 [${topicTitle}] 执行中...`,
         'yellow',
-        displayPrompt,
+        effectiveDisplayPrompt,
         statusList,
         finalResponse,
-        topicTitle
+        topicTitle,
+        effort
       );
       await patchCard(messageId, card);
     }
@@ -855,10 +895,11 @@ async function executeTask(taskItem) {
     const finalCard = buildCard(
       code === 0 ? `🟢 [${topicTitle}] 成功完成` : '❌ 任务执行异常',
       code === 0 ? 'green' : 'red',
-      displayPrompt,
+      effectiveDisplayPrompt,
       statusList,
       resultContent,
-      topicTitle
+      topicTitle,
+      effort
     );
 
     await patchCard(messageId, finalCard);
@@ -1006,7 +1047,7 @@ const eventDispatcher = new lark.EventDispatcher({}).register({
 
             await patchCard(
               taskToStop.messageId,
-              buildCard('⏹️ [已手动停止] 任务已终止', 'grey', taskToStop.displayPrompt || taskToStop.prompt, [...taskToStop.statusList, '🛑 用户发送了 /stop 终止指令'], '任务已被手动终止。', taskToStop.topicTitle)
+              buildCard('⏹️ [已手动停止] 任务已终止', 'grey', taskToStop.displayPrompt || taskToStop.prompt, [...taskToStop.statusList, '🛑 用户发送了 /stop 终止指令'], '任务已被手动终止。', taskToStop.topicTitle, taskToStop.effort || '')
             );
           }
 
@@ -1266,6 +1307,7 @@ const eventDispatcher = new lark.EventDispatcher({}).register({
                       `• /new    : 开启全新主题，清空上下文\n` +
                       `• /stop   : 紧急终止当前任务并清空排队\n` +
                       `• /current: 查看当前所在主题与运行状态\n` +
+                      `• #l / #h / #xh <指令> : 单轮切换思考档位 (默认 ${DEFAULT_EFFORT}，模型随官方自动升级)\n` +
                       `• 直接发文字/图片 : 默认执行指令（支持多模态识图，若正忙会自动排队）`
               })
             }
@@ -1335,7 +1377,7 @@ const eventDispatcher = new lark.EventDispatcher({}).register({
 
           await patchCard(
             interruptedTask.messageId,
-            buildCard('⚠️ [已打断] 任务被新指令插队', 'grey', interruptedTask.displayPrompt || interruptedTask.prompt, [...interruptedTask.statusList, '⚡ 用户点击插队，此任务已终止'], '此任务已被新任务插队打断，未执行后续步骤。', interruptedTask.topicTitle)
+            buildCard('⚠️ [已打断] 任务被新指令插队', 'grey', interruptedTask.displayPrompt || interruptedTask.prompt, [...interruptedTask.statusList, '⚡ 用户点击插队，此任务已终止'], '此任务已被新任务插队打断，未执行后续步骤。', interruptedTask.topicTitle, interruptedTask.effort || '')
           );
         }
 
