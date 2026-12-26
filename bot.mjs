@@ -87,13 +87,82 @@ function timeAgo(date) {
   return `${Math.floor(hours / 24)}天前`;
 }
 
+// 1.5 构建指令帮助卡片 (/help 与按钮共用)
+function buildHelpCard() {
+  return {
+    config: { wide_screen_mode: true },
+    header: {
+      template: 'blue',
+      title: { tag: 'plain_text', content: '📖 指令与使用指南' }
+    },
+    elements: [
+      {
+        tag: 'markdown',
+        content:
+          `**🗂️ 会话管理**\n` +
+          `• \`/list\` — 查看历史主题（切换 / 改名 / 删除）\n` +
+          `• \`/new\` — 开启全新主题，重置上下文\n` +
+          `• \`/current\` — 查看当前主题与运行状态\n` +
+          `• \`/switch <序号>\` — 切换到指定主题（如 \`/switch 2\`）\n` +
+          `• \`/rename [序号] <新名>\` — 重命名主题（省略序号改当前）\n` +
+          `• \`/del <序号>\` — 彻底删除主题及底层数据`
+      },
+      { tag: 'hr' },
+      {
+        tag: 'markdown',
+        content:
+          `**⚡ 任务与思考档位**\n` +
+          `• \`/stop\` — 终止当前任务并清空排队队列\n` +
+          `• \`#l\` / \`#m\` / \`#h\` / \`#xh <指令>\` — 单轮切换思考档位（默认 \`${DEFAULT_EFFORT}\`）\n` +
+          `• 直接发送文字或图片 — 执行任务（正忙自动排队，支持识图）`
+      },
+      {
+        tag: 'note',
+        elements: [
+          {
+            tag: 'plain_text',
+            content: '模型随 Google 官方自动升级；快捷按钮：切换 / ✏️ 改名 / 🗑️ 删除'
+          }
+        ]
+      }
+    ]
+  };
+}
+
 // 2. 构建会话列表卡片 (包含切换、改名与二次确认删除按钮)
 function buildSessionListCard(sessionsData, editingSessionId = null) {
   const { activeSessionId, sessions } = sessionsData;
   const elements = [
     {
-      tag: 'markdown',
-      content: `当前共有 **${sessions.length}** 个历史主题 ｜ 发送 \`/help\` 查看完整指令帮助`
+      tag: 'column_set',
+      flex_mode: 'none',
+      columns: [
+        {
+          tag: 'column',
+          width: 'weighted',
+          weight: 4,
+          vertical_align: 'center',
+          elements: [
+            {
+              tag: 'markdown',
+              content: `当前共有 **${sessions.length}** 个历史主题`
+            }
+          ]
+        },
+        {
+          tag: 'column',
+          width: 'auto',
+          vertical_align: 'center',
+          elements: [
+            {
+              tag: 'button',
+              text: { tag: 'plain_text', content: '📖 帮助' },
+              type: 'default',
+              value: { action: 'show_help' }
+            }
+          ]
+        }
+      ]
     },
     { tag: 'hr' }
   ];
@@ -1293,51 +1362,12 @@ const eventDispatcher = new lark.EventDispatcher({}).register({
 
         // 7. 帮助 /help
         if (['/help', '帮助', '菜单'].includes(rawText.toLowerCase())) {
-          const helpCard = {
-            config: { wide_screen_mode: true },
-            header: {
-              template: 'blue',
-              title: { tag: 'plain_text', content: '📖 指令与使用指南' }
-            },
-            elements: [
-              {
-                tag: 'markdown',
-                content:
-                  `**🗂️ 会话管理**\n` +
-                  `• \`/list\` — 查看历史主题（切换 / 改名 / 删除）\n` +
-                  `• \`/new\` — 开启全新主题，重置上下文\n` +
-                  `• \`/current\` — 查看当前主题与运行状态\n` +
-                  `• \`/switch <序号>\` — 切换到指定主题（如 \`/switch 2\`）\n` +
-                  `• \`/rename [序号] <新名>\` — 重命名主题（省略序号改当前）\n` +
-                  `• \`/del <序号>\` — 彻底删除主题及底层数据`
-              },
-              { tag: 'hr' },
-              {
-                tag: 'markdown',
-                content:
-                  `**⚡ 任务与思考档位**\n` +
-                  `• \`/stop\` — 终止当前任务并清空排队队列\n` +
-                  `• \`#l\` / \`#m\` / \`#h\` / \`#xh <指令>\` — 单轮切换思考档位（默认 \`${DEFAULT_EFFORT}\`）\n` +
-                  `• 直接发送文字或图片 — 执行任务（正忙自动排队，支持识图）`
-              },
-              {
-                tag: 'note',
-                elements: [
-                  {
-                    tag: 'plain_text',
-                    content: '模型随 Google 官方自动升级；快捷按钮：切换 / ✏️ 改名 / 🗑️ 删除'
-                  }
-                ]
-              }
-            ]
-          };
-
           await client.im.v1.message.create({
             params: { receive_id_type: 'chat_id' },
             data: {
               receive_id: chatId,
               msg_type: 'interactive',
-              content: JSON.stringify(helpCard)
+              content: JSON.stringify(buildHelpCard())
             }
           });
           return;
@@ -1456,6 +1486,27 @@ const eventDispatcher = new lark.EventDispatcher({}).register({
           card: {
             type: 'raw',
             data: cancelCard
+          }
+        };
+      }
+
+      // 2.5 点击查看指令帮助（弹出新卡片，保留当前 /list 卡片）
+      if (value?.action === 'show_help') {
+        const targetChatId = data.open_chat_id || data.context?.open_chat_id || data.chat_id;
+        if (targetChatId) {
+          await client.im.v1.message.create({
+            params: { receive_id_type: 'chat_id' },
+            data: {
+              receive_id: targetChatId,
+              msg_type: 'interactive',
+              content: JSON.stringify(buildHelpCard())
+            }
+          });
+        }
+        return {
+          toast: {
+            type: 'info',
+            content: '已发送指令指南'
           }
         };
       }
